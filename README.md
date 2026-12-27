@@ -61,12 +61,19 @@ The queue is stored in `.tgw/queue`, outputs go to `content/vi`, and each
 model attempt is appended to `.tgw/ledger.jsonl`. Re-running the command skips
 completed content-addressed jobs and resumes leased or failed work.
 
-`sync` reads MediaWiki recent changes since `.tgw/sync.json`, refreshes only
-those revisions, and advances the high-water mark after successful writes:
+`sync` compares the live inventory of reader-facing namespaces with the
+committed English files. It fetches newly created and changed revisions using
+MediaWiki's rendered page output, removes deleted pages, and drops Vietnamese
+translations whose source metadata is stale. It does not depend on a local
+recent-changes checkpoint, so a missed scheduled run cannot skip edits:
 
 ```sh
 tgw sync --corpus /path/to/tolkiengateway
 ```
+
+The translation command queues only missing or stale Vietnamese pages. It
+checks all reader-facing namespaces by default and skips translations whose
+front matter already matches the English source.
 
 ## What it does
 
