@@ -55,8 +55,11 @@ func syncInventory(ctx context.Context, client pageFetcher, root, lang string, i
 		if err != nil {
 			return fmt.Errorf("parse %q: %w", item.Title, err)
 		}
+		if page.PageID != item.PageID || page.Revision < item.Revision {
+			return fmt.Errorf("%q returned an unexpected rendered revision: inventory page %d revision %d, rendered page %d revision %d", item.Title, item.PageID, item.Revision, page.PageID, page.Revision)
+		}
 		if page.Revision != item.Revision {
-			return fmt.Errorf("%q changed during inventory: inventory revision %d, rendered revision %d; rerun sync", item.Title, item.Revision, page.Revision)
+			fmt.Printf("sync: %q advanced from revision %d to %d during inventory\n", item.Title, item.Revision, page.Revision)
 		}
 		var file *imageRecord
 		if item.Namespace == 6 {
