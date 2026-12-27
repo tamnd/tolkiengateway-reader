@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/tamnd/llm"
+	llmexec "github.com/tamnd/llm/exec"
 	"github.com/tamnd/llm/fleet"
 	"github.com/tamnd/llm/ledger"
 	"github.com/tamnd/llm/prompt"
@@ -80,6 +81,7 @@ func runTranslate(args []string) error {
 		*workers = 1
 	}
 	pool := route.NewJobPool(registry, "translate")
+	pool.Build = llmexec.Build
 	if pool.Empty() {
 		return fmt.Errorf("no enabled route accepts translate jobs")
 	}
