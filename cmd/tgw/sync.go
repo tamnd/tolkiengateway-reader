@@ -11,18 +11,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/tamnd/tolkiengateway-reader/internal/fetch"
 )
 
-type syncState struct {
-	Since time.Time `json:"since"`
-}
-
-// runSync refreshes only pages named by MediaWiki recentchanges. It stores the
-// high-water mark after the batch, so a failed run is replayed rather than
-// silently advancing past pages that were not written.
+// runSync compares the live inventory with the corpus, including new pages
+// and revisions older than the recentchanges retention window.
 func runSync(args []string) error {
 	fs := flag.NewFlagSet("sync", flag.ContinueOnError)
 	root := fs.String("corpus", corpusRoot(), "corpus repository")
@@ -31,96 +25,47 @@ func runSync(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	statePath := filepath.Join(*root, ".tgw", "sync.json")
-	state := syncState{Since: time.Now().UTC().Add(-24 * time.Hour)}
-	if data, err := os.ReadFile(statePath); err == nil {
-		_ = json.Unmarshal(data, &state)
-	}
-	if state.Since.IsZero() {
-		state.Since = time.Now().UTC().Add(-24 * time.Hour)
-	}
 	ctx := context.Background()
 	client, err := fetch.NewClient(ctx, strings.TrimRight(*base, "/"))
 	if err != nil {
 		return fmt.Errorf("warm a session: %w", err)
 	}
-	changes, newest, err := recentChanges(ctx, client, state.Since)
+	namespaces, err := parseNamespaces(defaultNamespaces)
 	if err != nil {
 		return err
 	}
-	for _, title := range changes {
-		page, err := fetchRawPage(ctx, client, title)
-		if err != nil {
-			return err
-		}
-		if err := atomicWrite(filepath.Join(*root, "raw", slugTitle(page.Title)+".json"), mustJSON(page)); err != nil {
-			return err
-		}
-		path := filepath.Join(*root, "content", *lang, "main", firstLetter(page.Title), slugTitle(page.Title)+".md")
-		if err := atomicWrite(path, []byte(renderArticle(page))); err != nil {
-			return err
-		}
-	}
-	if !newest.IsZero() {
-		state.Since = newest
-	}
-	if err := atomicWrite(statePath, mustJSON(state)); err != nil {
+	items, err := crawlInventory(ctx, client, namespaces)
+	if err != nil {
 		return err
 	}
-	fmt.Printf("synced %d changed pages through %s\n", len(changes), state.Since.Format(time.RFC3339))
-	return nil
-}
-
-func recentChanges(ctx context.Context, client pageFetcher, since time.Time) ([]string, time.Time, error) {
-	values := url.Values{}
-	values.Set("action", "query")
-	values.Set("list", "recentchanges")
-	values.Set("rcnamespace", "0")
-	values.Set("rctype", "edit|new")
-	values.Set("rcprop", "title|timestamp")
-	values.Set("rclimit", "500")
-	values.Set("rcstart", time.Now().UTC().Format(time.RFC3339))
-	values.Set("rcend", since.UTC().Format(time.RFC3339))
-	values.Set("format", "json")
-	resp, err := client.Get(ctx, apiPath+"?"+values.Encode())
+	imageDir, err := os.MkdirTemp("", "tgw-sync-images-")
 	if err != nil {
-		return nil, time.Time{}, fmt.Errorf("fetch recent changes: %w", err)
+		return err
 	}
-	body, readErr := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if readErr != nil {
-		return nil, time.Time{}, readErr
+	defer os.RemoveAll(imageDir)
+	imagePath := filepath.Join(imageDir, "images.jsonl")
+	if err := listImages(ctx, client, imagePath); err != nil {
+		return err
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		if fetch.Challenged(resp) {
-			return nil, time.Time{}, fmt.Errorf("recent changes is still behind the Cloudflare challenge")
-		}
-		return nil, time.Time{}, fmt.Errorf("recent changes returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	records, err := readImageRecords(imagePath)
+	if err != nil {
+		return err
 	}
-	var result struct {
-		Query struct {
-			Changes []struct {
-				Title     string    `json:"title"`
-				Timestamp time.Time `json:"timestamp"`
-			} `json:"recentchanges"`
-		} `json:"query"`
+	images := make(map[string]imageRecord, len(records))
+	for _, record := range records {
+		images[record.Name] = record
 	}
-	if err := json.Unmarshal(body, &result); err != nil {
-		return nil, time.Time{}, fmt.Errorf("decode recent changes: %w", err)
+	if err := syncInventory(ctx, client, *root, *lang, items, images); err != nil {
+		return err
 	}
-	seen := map[string]bool{}
-	var titles []string
-	newest := since
-	for _, change := range result.Query.Changes {
-		if !seen[change.Title] {
-			seen[change.Title] = true
-			titles = append(titles, change.Title)
-		}
-		if change.Timestamp.After(newest) {
-			newest = change.Timestamp
-		}
+	pages, err := allPages(ctx, client, 500)
+	if err != nil {
+		return err
 	}
-	return titles, newest, nil
+	if err := writePageManifest(*root, pages); err != nil {
+		return err
+	}
+	return writePageReport(*root, len(pages))
 }
 
 func fetchRawPage(ctx context.Context, client pageFetcher, title string) (rawPage, error) {

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/tamnd/llm"
+	llmexec "github.com/tamnd/llm/exec"
 	"github.com/tamnd/llm/fleet"
 	"github.com/tamnd/llm/ledger"
 	"github.com/tamnd/llm/prompt"
@@ -39,7 +40,7 @@ func runTranslate(args []string) error {
 	routeFile := fs.String("routes", "", "llm route registry; defaults to Tolkien Gateway config")
 	workers := fs.Int("workers", 0, "parallel translation workers; defaults to fleet capacity")
 	noTunnels := fs.Bool("no-tunnels", false, "do not start SSH tunnels; use already-running local endpoints")
-	dirs := fs.String("dirs", "main", "comma-separated namespace directories under content/<source-lang> to translate")
+	dirs := fs.String("dirs", "main,project,file,help,category,index,portal", "comma-separated namespace directories under content/<source-lang> to translate")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -80,6 +81,7 @@ func runTranslate(args []string) error {
 		*workers = 1
 	}
 	pool := route.NewJobPool(registry, "translate")
+	pool.Build = llmexec.Build
 	if pool.Empty() {
 		return fmt.Errorf("no enabled route accepts translate jobs")
 	}
@@ -193,6 +195,9 @@ func enqueueTranslations(q *queue.Queue, root, sourceLang, targetLang, promptSHA
 func enqueueDir(q *queue.Queue, root, base, dir, targetLang, promptSHA string) error {
 	return filepath.WalkDir(dir, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
+			if path == dir && errors.Is(walkErr, os.ErrNotExist) {
+				return nil
+			}
 			return walkErr
 		}
 		if entry.IsDir() || filepath.Ext(path) != ".md" {
@@ -211,14 +216,57 @@ func enqueueDir(q *queue.Queue, root, base, dir, targetLang, promptSHA string) e
 			return err
 		}
 		target := filepath.ToSlash(rel)
+		output := filepath.Join(root, "content", targetLang, rel)
+		if translated, err := os.ReadFile(output); err == nil && translationCurrent(data, translated) {
+			return nil
+		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 		job := queue.New("translate", target, hex.EncodeToString(sum[:]), promptSHA)
 		job.Meta = map[string]string{
 			"source": path,
-			"output": filepath.Join(root, "content", targetLang, rel),
+			"output": output,
 		}
 		_, err = q.Add(job)
 		return err
 	})
+}
+
+func translationCurrent(source, translated []byte) bool {
+	text := string(translated)
+	return sameSourceIdentity(string(source), text) && strings.TrimSpace(strings.TrimPrefix(text, frontMatter(text))) != ""
+}
+
+// Some reviewed translations localize descriptive YAML fields. The source
+// identity fields, rather than the entire front matter, decide freshness.
+func sameSourceIdentity(source, translated string) bool {
+	src := frontMatter(source)
+	dst := frontMatter(translated)
+	if src == "" || dst == "" {
+		return false
+	}
+	seen := 0
+	for _, key := range []string{"page_id", "namespace", "revision_id", "content_sha256", "source_url"} {
+		value, ok := topLevelFrontValue(src, key)
+		if !ok {
+			continue
+		}
+		other, exists := topLevelFrontValue(dst, key)
+		if !exists || value != other {
+			return false
+		}
+		seen++
+	}
+	return seen > 0
+}
+
+func topLevelFrontValue(front, key string) (string, bool) {
+	for _, line := range strings.Split(front, "\n") {
+		if value, ok := strings.CutPrefix(line, key+":"); ok {
+			return strings.TrimSpace(value), true
+		}
+	}
+	return "", false
 }
 
 func translateWorker(ctx context.Context, q *queue.Queue, pool *route.Pool, log *ledger.Log, instruction, targetLang string) error {
@@ -238,6 +286,19 @@ func translateWorker(ctx context.Context, q *queue.Queue, pool *route.Pool, log 
 			}
 			continue
 		}
+		inputHash := sha256.Sum256(input)
+		if hex.EncodeToString(inputHash[:]) != job.InputSHA256 {
+			if _, err := q.Finish(job, true, "superseded by a newer source revision"); err != nil {
+				return err
+			}
+			continue
+		}
+		if translated, err := os.ReadFile(job.Meta["output"]); err == nil && translationCurrent(input, translated) {
+			if _, err := q.Finish(job, true, "translation already current"); err != nil {
+				return err
+			}
+			continue
+		}
 		output, err := translateDocument(ctx, pool, log, job, instruction, string(input))
 		if errors.Is(err, errNoRoute) {
 			_ = q.Release(job, err.Error())
@@ -251,6 +312,18 @@ func translateWorker(ctx context.Context, q *queue.Queue, pool *route.Pool, log 
 				return finishErr
 			}
 			continue
+		}
+		latest, err := os.ReadFile(job.Meta["source"])
+		if err == nil {
+			latestHash := sha256.Sum256(latest)
+			if latestHash != inputHash {
+				if _, err := q.Finish(job, true, "superseded during translation"); err != nil {
+					return err
+				}
+				continue
+			}
+		} else if err != nil {
+			return err
 		}
 		if err := atomicWrite(job.Meta["output"], []byte(output)); err != nil {
 			if _, finishErr := q.Finish(job, false, err.Error()); finishErr != nil {

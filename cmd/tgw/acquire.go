@@ -457,7 +457,7 @@ func runAcquirePing() error {
 		return fmt.Errorf("warm a session: %w", err)
 	}
 
-	resp, err := client.Get(ctx, "/api.php?action=query&meta=siteinfo&format=json")
+	resp, err := client.Get(ctx, apiPath+"?action=query&meta=siteinfo&format=json")
 	if err != nil {
 		return fmt.Errorf("call the query api: %w", err)
 	}
