@@ -19,8 +19,8 @@ func TestEnqueueTranslationsSkipsCurrentPages(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("content/en/main/C/Current.md", "---\nrevision_id: 2\n---\n\nCurrent English body\n")
-	write("content/vi/main/C/Current.md", "---\nrevision_id: 2\n---\n\nBản dịch hiện tại\n")
+	write("content/en/main/C/Current.md", "---\nrevision_id: 2\nshort_description: \"English description\"\n---\n\nCurrent English body\n")
+	write("content/vi/main/C/Current.md", "---\nrevision_id: 2\nshort_description: \"Mô tả tiếng Việt\"\n---\n\nBản dịch hiện tại\n")
 	write("content/en/main/S/Stale.md", "---\nrevision_id: 3\n---\n\nNew English body\n")
 	write("content/vi/main/S/Stale.md", "---\nrevision_id: 2\n---\n\nBản dịch cũ\n")
 	write("content/en/main/M/Missing.md", "---\nrevision_id: 1\n---\n\nMissing translation\n")

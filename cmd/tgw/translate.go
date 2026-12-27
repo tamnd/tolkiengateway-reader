@@ -231,8 +231,40 @@ func enqueueDir(q *queue.Queue, root, base, dir, targetLang, promptSHA string) e
 }
 
 func translationCurrent(source, translated []byte) bool {
-	front := frontMatter(string(source))
-	return front != "" && front == frontMatter(string(translated)) && strings.TrimSpace(strings.TrimPrefix(string(translated), front)) != ""
+	text := string(translated)
+	return sameSourceIdentity(string(source), text) && strings.TrimSpace(strings.TrimPrefix(text, frontMatter(text))) != ""
+}
+
+// Some reviewed translations localize descriptive YAML fields. The source
+// identity fields, rather than the entire front matter, decide freshness.
+func sameSourceIdentity(source, translated string) bool {
+	src := frontMatter(source)
+	dst := frontMatter(translated)
+	if src == "" || dst == "" {
+		return false
+	}
+	seen := 0
+	for _, key := range []string{"page_id", "namespace", "revision_id", "content_sha256", "source_url"} {
+		value, ok := topLevelFrontValue(src, key)
+		if !ok {
+			continue
+		}
+		other, exists := topLevelFrontValue(dst, key)
+		if !exists || value != other {
+			return false
+		}
+		seen++
+	}
+	return seen > 0
+}
+
+func topLevelFrontValue(front, key string) (string, bool) {
+	for _, line := range strings.Split(front, "\n") {
+		if value, ok := strings.CutPrefix(line, key+":"); ok {
+			return strings.TrimSpace(value), true
+		}
+	}
+	return "", false
 }
 
 func translateWorker(ctx context.Context, q *queue.Queue, pool *route.Pool, log *ledger.Log, instruction, targetLang string) error {

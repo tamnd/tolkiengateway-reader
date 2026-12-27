@@ -127,7 +127,7 @@ func pruneStaleTranslations(englishRoot, translatedRoot string) (int, error) {
 		if err != nil {
 			return err
 		}
-		if frontMatter(string(english)) == frontMatter(string(translated)) {
+		if sameSourceIdentity(string(english), string(translated)) {
 			return nil
 		}
 		if err := os.Remove(path); err != nil {
